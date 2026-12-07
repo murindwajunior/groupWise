@@ -9,7 +9,7 @@
 
   <!-- Primary SEO Tags --><!-- SEO in full is Search Engine Optimization, which helps your site rank better in search results. --> 
   <title>Grupos | Free Random Group Generator &amp; List Arranger</title>
-  <meta name="description" content="Grupos is a free online tool that arranges lists into random or alphabetical groups and assigns people or items to places. Upload Word, PDF, TXT, or CSV files and export results instantly." />
+  <meta name="description" content="Grupos is a free online tool that arranges lists into random or alphabetical groups and assigns people or items to places. Upload Word, PDF, Excel, TXT, or CSV files and export results instantly." />
   <meta name="keywords" content="random group generator, team maker, list arranger, split list into groups, seat planner, shift scheduler, group divider, Grupos" />
   <meta name="author" content="Grupos" />
   <link rel="canonical" href="https://groupwise.jndeployments.site/" />
@@ -17,7 +17,7 @@
   <!-- Social Media & WhatsApp Preview (Open Graph) -->
   <meta property="og:type" content="website" />
   <meta property="og:title" content="Grupos | Free Random Group Generator &amp; List Arranger" />
-  <meta property="og:description" content="Split names, tasks, or items into fair groups or assign them to places automatically. Supports Word, PDF, CSV, and TXT uploads—100% private in your browser." />
+  <meta property="og:description" content="Split names, tasks, or items into fair groups or assign them to places automatically. Supports Word, PDF, Excel, CSV, and TXT uploads—100% private in your browser." />
   <meta property="og:url" content="https://groupwise.jndeployments.site/" />
 
   <!-- Favicon (your logo) -->
@@ -68,8 +68,8 @@
 <!-- Step 1: enter or upload the source list -->
 <div class="card"><h2>1. Your list</h2>
 <textarea id="inp" placeholder="Type or paste items separated by commas or new lines: Amina, Brian, Cathy…"></textarea>
-<label>…or upload a file (.txt, .csv, .docx, .pdf)</label>
-<input type="file" id="file" accept=".txt,.csv,.docx,.pdf,image/*">
+<label>…or upload a file (.txt, .csv, .docx, .pdf, .xlsx, .xls)</label>
+<input type="file" id="file" accept=".txt,.csv,.docx,.pdf,.xlsx,.xls,image/*">
 <div class="msg" id="fmsg"></div>
 <label class="chk"><input type="checkbox" id="dedupe" checked>Remove duplicates</label>
 <button class="b ghost" id="shufList" type="button">Shuffle list</button>
@@ -105,7 +105,7 @@
 <div class="row"><div><label>Number of groups</label><input type="number" id="bg" min="1"></div><div><label>Items per group</label><input type="number" id="bs" min="1"></div><div><label>Items I have (optional)</label><input type="number" id="bh" min="0"></div></div>
 <div class="msg" id="bres"></div></div>
 </section>
-<p class="msg">Image upload needs OCR (text recognition), which a static site cannot run; type the list or upload a text, Word or PDF file instead.</p>
+<p class="msg">Image upload needs OCR (text recognition), which a static site cannot run; type the list or upload a text, Word, PDF or Excel file instead.</p>
 </main>
 
 <!-- External libraries for Word, PDF, CSV, and image export features -->
@@ -113,6 +113,7 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script>
 // Short selectors used throughout the page.
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
@@ -142,11 +143,16 @@ function parse(t){let a=t.split(/\r?\n/).map(l=>l.replace(/^\s*(\d+[.)]|[-•*�
 function items(){let a=parse($("#inp").value);if($("#dedupe").checked){const s=new Set();a=a.filter(x=>{const k=x.toLowerCase();if(s.has(k))return false;s.add(k);return true})}return a}
 $("#inp").oninput=()=>$("#count").textContent=items().length+" items";
 
-// Read an uploaded text, Word, or PDF file and append it to the textarea.
+// Read an uploaded text, Word, PDF, or Excel file and append it to the textarea.
 $("#file").onchange=async e=>{const f=e.target.files[0];if(!f)return;const m=$("#fmsg");m.textContent="Reading…";
  try{const n=f.name.toLowerCase();let t="";
-  if(f.type.startsWith("image/"))throw Error("Images need OCR, which is not available here. Please type the list or use a text, Word or PDF file.");
-  if(n.endsWith(".docx"))t=(await mammoth.extractRawText({arrayBuffer:await f.arrayBuffer()})).value;
+  if(f.type.startsWith("image/"))throw Error("Images need OCR, which is not available here. Please type the list or use a text, Word, PDF or Excel file.");
+  if(n.endsWith(".xlsx")||n.endsWith(".xls")){
+   if(typeof XLSX==="undefined")throw Error("Excel reader did not load. Check your internet connection and try again.");
+   const wb=XLSX.read(await f.arrayBuffer(),{type:"array"});
+   wb.SheetNames.forEach(sn=>{XLSX.utils.sheet_to_json(wb.Sheets[sn],{header:1,raw:false,blankrows:false,defval:""}).forEach(r=>{r.forEach(c=>{c=String(c).trim();if(c)t+=c+"\n"})})});
+   if(!t.trim())throw Error("The spreadsheet has no readable cells.")}
+  else if(n.endsWith(".docx"))t=(await mammoth.extractRawText({arrayBuffer:await f.arrayBuffer()})).value;
   else if(n.endsWith(".pdf")){pdfjsLib.GlobalWorkerOptions.workerSrc="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
    const d=await pdfjsLib.getDocument({data:await f.arrayBuffer()}).promise;
    for(let i=1;i<=d.numPages;i++){const c=await(await d.getPage(i)).getTextContent();let y=null;c.items.forEach(it=>{const yy=it.transform[5];if(y!==null&&Math.abs(yy-y)>2)t+="\n";else if(y!==null)t+=" ";t+=it.str;y=yy});t+="\n"}}
