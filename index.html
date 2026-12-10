@@ -56,6 +56,23 @@
   </script>
 
   <link rel="stylesheet" href="style.css" />
+<style>
+/* Group leader highlight */
+#res.tap li{cursor:pointer;-webkit-tap-highlight-color:transparent}
+#res li{border-radius:6px;padding:3px 6px;margin-left:-6px}
+#res li.lead{background:var(--mg);color:#fff}
+#res li:focus-visible{outline:2px solid var(--ma);outline-offset:1px}
+/* Table picker */
+.pick{border:1px solid var(--bd);border-radius:12px;padding:12px;margin:10px 0;background:var(--bg)}
+.pick h3{margin:0 0 6px;font-size:1rem;color:var(--ma)}
+.ptb{border-collapse:collapse;font-size:.85rem;margin-top:8px;width:auto}
+.ptb th,.ptb td{border:1px solid var(--bd);padding:4px 8px;white-space:nowrap;cursor:pointer}
+.ptb th{background:var(--sf);color:var(--mu);font-weight:600}
+.ptb td.sel{background:var(--mg);color:#fff}
+.ptb th.sel{background:var(--ma);color:#fff}
+.ptb td.hdr{opacity:.55;font-style:italic;text-decoration:line-through}
+.ptxt{white-space:pre-wrap;margin:8px 0;font:inherit;color:var(--tx)}
+</style>
 </head>
   <body>
 <!-- Theme switch and page heading -->
@@ -71,6 +88,19 @@
 <label>…or upload a file (.txt, .csv, .docx, .pdf, .xlsx, .xls)</label>
 <input type="file" id="file" accept=".txt,.csv,.docx,.pdf,.xlsx,.xls,image/*">
 <div class="msg" id="fmsg"></div>
+<div id="pick" class="pick hide">
+<h3>Choose what to use from the table</h3>
+<div id="pSrcBox"><label>Table or sheet</label><select id="pSrc"></select></div>
+<div id="pOpts">
+<div class="row"><div><label>Take a…</label><select id="pMode"><option value="col">Column</option><option value="row">Row</option></select></div>
+<div id="pColBox"><label>Column</label><select id="pCol"></select></div>
+<div id="pRowBox" class="hide"><label>Row</label><select id="pRow"></select></div></div>
+<label class="chk"><input type="checkbox" id="pHdr"><span id="pHdrTxt">First row is a header (leave it out)</span></label>
+</div>
+<div class="msg" id="pInfo"></div>
+<div class="scroll" id="pPrev"></div>
+<button class="b" id="pUse" type="button">Use selection</button><button class="b ghost" id="pCancel" type="button">Cancel</button>
+</div>
 <label class="chk"><input type="checkbox" id="dedupe" checked>Remove duplicates</label>
 <button class="b ghost" id="shufList" type="button">Shuffle list</button>
 <div class="msg" id="count">0 items</div></div>
@@ -91,7 +121,7 @@
 <div class="msg" id="gmsg"></div></div>
 
 <!-- Step 3: display and export the generated result -->
-<div class="card hide" id="out"><h2>3. Result</h2><div class="grid" id="res"></div>
+<div class="card hide" id="out"><h2>3. Result</h2><div class="msg" id="lhint"></div><div class="grid" id="res"></div>
 <button class="b" id="reshuf">Reshuffle</button><div id="dls"><button class="b alt" data-f="txt">TXT</button><button class="b alt" data-f="csv">CSV</button><button class="b alt" data-f="docx">Word (DOCX)</button><button class="b alt" data-f="pdf">PDF</button><button class="b alt" data-f="png">Image (PNG)</button><button class="b ghost" id="copy">Copy</button></div>
 <div class="msg" id="dmsg"></div></div>
 </section>
@@ -120,7 +150,7 @@ const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
 // Arrangement methods and default labels for each list category.
 const MODES={random:"Even groups",alpha:"Alphabetical (by first letter)"};
 const DEF={names:["random","Group"],activities:["random","Session"],materials:["random","Recipient"]};
-let groups=[];
+let groups=[],leadersOn=false;
 
 // Download helper: creates a temporary link for the generated file.
 const dl={save:async({filename,data})=>{const b=data instanceof Blob?data:new Blob([data]),a=document.createElement("a");a.href=URL.createObjectURL(b);a.download=filename;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),2000);return{status:"saved"}}};
@@ -143,22 +173,110 @@ function parse(t){let a=t.split(/\r?\n/).map(l=>l.replace(/^\s*(\d+[.)]|[-•*�
 function items(){let a=parse($("#inp").value);if($("#dedupe").checked){const s=new Set();a=a.filter(x=>{const k=x.toLowerCase();if(s.has(k))return false;s.add(k);return true})}return a}
 $("#inp").oninput=()=>$("#count").textContent=items().length+" items";
 
-// Read an uploaded text, Word, PDF, or Excel file and append it to the textarea.
-$("#file").onchange=async e=>{const f=e.target.files[0];if(!f)return;const m=$("#fmsg");m.textContent="Reading…";
+// ---------- Table picker: choose a column or row from Excel, CSV or Word tables ----------
+// Turn a column index into a spreadsheet letter (0 -> A, 26 -> AA).
+const colName=i=>{let s="",n=i+1;while(n>0){const r=(n-1)%26;s=String.fromCharCode(65+r)+s;n=((n-1)/26)|0}return s};
+// True when a cell looks like a number, amount or percentage.
+const isNum=v=>/\d/.test(v)&&/^[\s$€£]*-?[\d,.\s]+%?\s*$/.test(v);
+// Common header words such as Name, Phone, Class or No.
+const HDRW=/^(no\.?|nr|id|sn|s\/n|names?|full ?names?|first ?names?|last ?names?|surnames?|students?|members?|participants?|attendees?|phone|tel|contact|e-?mail|class|group|team|age|gender|sex|date|title|items?|tasks?|number|reg(\.|istration)?( ?no\.?| ?number)?|department|role|position|course|year|status|list|activit(y|ies)|materials?)(?![a-z])/i;
+// Guess whether the first row of a table is a header row.
+function looksHeader(rows){if(rows.length<2)return false;const r0=rows[0].filter(Boolean);if(!r0.length||r0.some(isNum))return false;
+ if(r0.some(x=>x==="#"||HDRW.test(x)))return true;
+ const W=rows[0].length;for(let c=0;c<W;c++){if(!rows[0][c])continue;const b=rows.slice(1,13).map(r=>r[c]).filter(Boolean);if(b.length>=2&&b.filter(isNum).length>=b.length*0.8)return true}
+ return false}
+// Clean raw rows: text only, trimmed, no empty rows, no empty trailing columns, equal row lengths.
+const cleanRows=r=>{r=r.map(x=>x.map(v=>String(v==null?"":v).trim())).filter(x=>x.some(Boolean));
+ const W=Math.max(0,...r.map(x=>{let k=x.length;while(k>0&&!x[k-1])k--;return k}));
+ return W?r.map(x=>Array.from({length:W},(_,k)=>x[k]||"")):[]};
+// Read CSV text into rows, handling quotes and , ; or tab separators.
+function parseCsv(t){t=t.replace(/^\uFEFF/,"");const first=t.split(/\r?\n/)[0]||"";
+ const d=[",",";","\t"].map(c=>[c,first.split(c).length]).sort((a,b)=>b[1]-a[1])[0][0];
+ const rows=[];let row=[],cell="",q=false;
+ for(let i=0;i<t.length;i++){const ch=t[i];
+  if(q){if(ch=='"'){if(t[i+1]=='"'){cell+='"';i++}else q=false}else cell+=ch}
+  else if(ch=='"')q=true;
+  else if(ch==d){row.push(cell);cell=""}
+  else if(ch=="\n"||ch=="\r"){if(ch=="\r"&&t[i+1]=="\n")i++;row.push(cell);rows.push(row);row=[];cell=""}
+  else cell+=ch}
+ if(cell!==""||row.length){row.push(cell);rows.push(row)}
+ return rows}
+
+let P={src:[],cur:0};
+// Items produced by the current picker selection.
+function pickItems(){const s=P.src[P.cur];if(!s||!s.rows)return[];
+ const h=$("#pHdr").checked,mode=$("#pMode").value;let a;
+ if(mode=="col"){const c=+$("#pCol").value;a=s.rows.slice(h?1:0).map(r=>r[c]||"")}
+ else a=(s.rows[+$("#pRow").value]||[]).slice(h?1:0);
+ return a.map(x=>x.trim()).filter(Boolean)}
+// Redraw the preview table and the summary line.
+function pickUpdate(){const s=P.src[P.cur];if(!s)return;
+ if(!s.rows){$("#pInfo").textContent="The document’s plain text will be added as it is, ignoring the tables.";
+  $("#pPrev").innerHTML='<pre class="ptxt">'+esc(s.text.slice(0,600))+(s.text.length>600?"\n…":"")+"</pre>";return}
+ const h=$("#pHdr").checked,mode=$("#pMode").value,c=+$("#pCol").value,r=+$("#pRow").value,n=pickItems().length,W=s.rows[0].length;
+ $("#pColBox").classList.toggle("hide",mode!="col");$("#pRowBox").classList.toggle("hide",mode!="row");
+ $("#pHdrTxt").textContent=mode=="col"?"First row is a header (leave it out)":"First column holds labels (leave it out)";
+ let t='<table class="ptb"><tr><th></th>'+Array.from({length:W},(_,k)=>`<th data-c="${k}" class="${mode=="col"&&k==c?"sel":""}">${colName(k)}</th>`).join("")+"</tr>";
+ s.rows.slice(0,8).forEach((row,i)=>{const hr=mode=="col"&&h&&i==0;
+  t+=`<tr><th data-r="${i}" class="${mode=="row"&&i==r?"sel":""}">${i+1}</th>`+row.map((v,k)=>{
+   const on=mode=="col"?(k==c&&!hr):(i==r&&!(h&&k==0)),lb=hr||(mode=="row"&&h&&k==0&&i==r);
+   return `<td data-r="${i}" data-c="${k}" class="${on?"sel":lb?"hdr":""}">${esc(v)}</td>`}).join("")+"</tr>"});
+ if(s.rows.length>8)t+=`<tr><td colspan="${W+1}" class="msg">… ${s.rows.length-8} more rows</td></tr>`;
+ $("#pPrev").innerHTML=t+"</table>";
+ $("#pInfo").textContent=(mode=="col"&&h?"Row 1 is a header (“"+(s.rows[0][c]||"")+"”) and will be left out. ":"")+n+" item"+(n==1?"":"s")+" will be added."}
+// Show one table, with a smart default column and header guess.
+function pickSource(i){P.cur=i;const s=P.src[i];$("#pOpts").classList.toggle("hide",!s.rows);
+ if(!s.rows){pickUpdate();return}
+ const W=s.rows[0].length,hd=looksHeader(s.rows);
+ $("#pMode").value="col";$("#pHdr").checked=hd;
+ $("#pCol").innerHTML=Array.from({length:W},(_,c)=>`<option value="${c}">Column ${colName(c)}</option>`).join("");
+ $("#pRow").innerHTML=s.rows.map((_,k)=>`<option value="${k}">Row ${k+1}</option>`).join("");
+ let best=0;for(let c=0;c<W;c++){const b=s.rows.slice(hd?1:0).map(r=>r[c]).filter(Boolean);if(b.length&&b.filter(isNum).length<b.length*0.5){best=c;break}}
+ $("#pCol").value=best;$("#pRow").value=0;pickUpdate()}
+// Open the picker panel for a list of tables (or a plain-text option).
+function openPicker(srcs){P={src:srcs,cur:0,name:P.name};
+ $("#pSrcBox").classList.toggle("hide",srcs.length<2);
+ $("#pSrc").innerHTML=srcs.map((s,i)=>`<option value="${i}">${esc(s.label)}</option>`).join("");
+ $("#pick").classList.remove("hide");pickSource(0)}
+$("#pSrc").onchange=()=>pickSource(+$("#pSrc").value);
+$("#pMode").onchange=()=>{const s=P.src[P.cur];$("#pHdr").checked=$("#pMode").value=="col"?looksHeader(s.rows):false;pickUpdate()};
+["#pCol","#pRow","#pHdr"].forEach(i=>$(i).onchange=pickUpdate);
+// Clicking a preview cell or heading selects that column or row.
+$("#pPrev").onclick=e=>{const el=e.target.closest("[data-c],[data-r]");if(!el||!P.src[P.cur].rows)return;
+ if($("#pMode").value=="col"&&el.dataset.c!=null)$("#pCol").value=el.dataset.c;
+ else if($("#pMode").value=="row"&&el.dataset.r!=null)$("#pRow").value=el.dataset.r;
+ pickUpdate()};
+$("#pCancel").onclick=()=>{$("#pick").classList.add("hide");$("#fmsg").textContent="Cancelled."};
+$("#pUse").onclick=()=>{const s=P.src[P.cur];const a=s.rows?pickItems():null,t=s.rows?a.join("\n"):s.text.trim();
+ if(!t){$("#fmsg").textContent="Nothing is selected. Pick a different column or row.";return}
+ $("#inp").value=($("#inp").value?$("#inp").value+"\n":"")+t;$("#inp").oninput();
+ $("#pick").classList.add("hide");$("#fmsg").textContent="Loaded "+(a?a.length+" items":"text")+" from "+(P.name||"file")}
+
+// Read an uploaded file. Excel, CSV and Word tables open the picker; other files load straight in.
+$("#file").onchange=async e=>{const f=e.target.files[0];if(!f)return;const m=$("#fmsg");m.textContent="Reading…";$("#pick").classList.add("hide");P.name=f.name;
  try{const n=f.name.toLowerCase();let t="";
   if(f.type.startsWith("image/"))throw Error("Images need OCR, which is not available here. Please type the list or use a text, Word, PDF or Excel file.");
   if(n.endsWith(".xlsx")||n.endsWith(".xls")){
    if(typeof XLSX==="undefined")throw Error("Excel reader did not load. Check your internet connection and try again.");
-   const wb=XLSX.read(await f.arrayBuffer(),{type:"array"});
-   wb.SheetNames.forEach(sn=>{XLSX.utils.sheet_to_json(wb.Sheets[sn],{header:1,raw:false,blankrows:false,defval:""}).forEach(r=>{r.forEach(c=>{c=String(c).trim();if(c)t+=c+"\n"})})});
-   if(!t.trim())throw Error("The spreadsheet has no readable cells.")}
-  else if(n.endsWith(".docx"))t=(await mammoth.extractRawText({arrayBuffer:await f.arrayBuffer()})).value;
+   const wb=XLSX.read(await f.arrayBuffer(),{type:"array"}),srcs=[];
+   wb.SheetNames.forEach(sn=>{const rows=cleanRows(XLSX.utils.sheet_to_json(wb.Sheets[sn],{header:1,raw:false,blankrows:false,defval:""}));if(rows.length)srcs.push({label:"Sheet: "+sn,rows})});
+   if(!srcs.length)throw Error("The spreadsheet has no readable cells.");
+   const keep=P.name;openPicker(srcs);P.name=keep;m.textContent="Choose what to use from "+f.name+".";return}
+  if(n.endsWith(".csv")){const rows=cleanRows(parseCsv(await f.text()));if(!rows.length)throw Error("The CSV file is empty.");
+   const keep=P.name;openPicker([{label:"CSV table",rows}]);P.name=keep;m.textContent="Choose what to use from "+f.name+".";return}
+  if(n.endsWith(".docx")){const buf=await f.arrayBuffer();
+   const doc=new DOMParser().parseFromString((await mammoth.convertToHtml({arrayBuffer:buf})).value,"text/html");
+   const tbs=[...doc.querySelectorAll("table")].filter(x=>!x.parentElement.closest("table")).map((x,i)=>({label:"Table "+(i+1),rows:cleanRows([...x.rows].map(r=>[...r.cells].map(c=>c.textContent)))})).filter(x=>x.rows.length);
+   const txt=(await mammoth.extractRawText({arrayBuffer:buf})).value;
+   if(tbs.length){const keep=P.name;openPicker(tbs.concat([{label:"Plain text (ignore tables)",text:txt}]));P.name=keep;m.textContent="This Word file has "+tbs.length+" table"+(tbs.length>1?"s":"")+". Choose what to use.";return}
+   t=txt}
   else if(n.endsWith(".pdf")){pdfjsLib.GlobalWorkerOptions.workerSrc="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
    const d=await pdfjsLib.getDocument({data:await f.arrayBuffer()}).promise;
    for(let i=1;i<=d.numPages;i++){const c=await(await d.getPage(i)).getTextContent();let y=null;c.items.forEach(it=>{const yy=it.transform[5];if(y!==null&&Math.abs(yy-y)>2)t+="\n";else if(y!==null)t+=" ";t+=it.str;y=yy});t+="\n"}}
   else t=await f.text();
   $("#inp").value=($("#inp").value?$("#inp").value+"\n":"")+t.trim();$("#inp").oninput();m.textContent="Loaded "+f.name}
- catch(x){m.textContent="Could not read file: "+x.message}};
+ catch(x){m.textContent="Could not read file: "+x.message}
+ finally{e.target.value=""}};
 
 // Shuffle a copy of an array using the Fisher-Yates algorithm.
 const shuf=a=>{a=a.slice();for(let i=a.length-1;i>0;i--){const j=Math.random()*(i+1)|0;[a[i],a[j]]=[a[j],a[i]]}return a};
@@ -191,7 +309,7 @@ function arrange(shuffle){const L=items(),n=L.length,w=[];$("#gmsg").className="
   if(mx&&sz[0]>mx)w.push("Group size "+sz[0]+" exceeds your max of "+mx+".");
   const S=shuffle?shuf(L):L;let p=0;G=sz.map((s,i)=>({name:lab+" "+(i+1),items:S.slice(p,p+=s)}))}
  // Save and display the result.
- groups=G;render();$("#gmsg").textContent=w.join(" ")||"Made "+G.length+" groups from "+n+" items.";if(w.length)$("#gmsg").className="msg warn"}
+ G.forEach(g=>g.leader=-1);leadersOn=$("#cat").value=="names";groups=G;render();$("#gmsg").textContent=w.join(" ")||"Made "+G.length+" groups from "+n+" items.";if(w.length)$("#gmsg").className="msg warn"}
 $("#go").onclick=()=>arrange(true);$("#again").onclick=()=>arrange(false);
 $("#reshuf").onclick=()=>arrange(true);
 // Shuffle the items in the source textarea.
@@ -201,7 +319,13 @@ $("#shufList").onclick=()=>{const a=items();if(!a.length)return;$("#inp").value=
 const esc=s=>s.replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 
 // Render each generated group and its items in the result section.
-function render(){$("#out").classList.remove("hide");$("#res").innerHTML=groups.map(g=>`<div class="g"><h3><span>${esc(g.name)}</span><span>${g.items.length}</span></h3><ul>${g.items.map(i=>`<li>${esc(i)}</li>`).join("")}</ul></div>`).join("")}
+function render(){$("#out").classList.remove("hide");$("#res").classList.toggle("tap",leadersOn);
+ $("#lhint").textContent=leadersOn?"Tip: tap a person to highlight them as group leader. Tap another to change, or tap the leader again to clear.":"";
+ $("#res").innerHTML=groups.map((g,gi)=>`<div class="g"><h3><span>${esc(g.name)}</span><span>${g.items.length}</span></h3><ul>${g.items.map((i,k)=>`<li${leadersOn&&g.name!="Unassigned"?` data-g="${gi}" data-i="${k}" tabindex="0" role="button" aria-pressed="${g.leader==k}"`:""}${g.leader==k?' class="lead"':""}>${esc(i)}</li>`).join("")}</ul></div>`).join("")}
+// Tap a person to make them the group leader; tap another to move it, or the same one to clear it.
+function setLeader(li){const g=groups[+li.dataset.g],k=+li.dataset.i;g.leader=g.leader==k?-1:k;[...li.parentNode.children].forEach((x,j)=>{x.classList.toggle("lead",g.leader==j);x.setAttribute("aria-pressed",g.leader==j)})}
+$("#res").onclick=e=>{const li=e.target.closest("li[data-g]");if(li)setLeader(li)};
+$("#res").onkeydown=e=>{if(e.key!="Enter"&&e.key!=" ")return;const li=e.target.closest("li[data-g]");if(li){e.preventDefault();setLeader(li)}};
 
 // Convert the current result to plain text or CSV.
 const toTxt=()=>groups.map(g=>g.name+" ("+g.items.length+")\n"+g.items.map(i=>"  - "+i).join("\n")).join("\n\n");
@@ -210,8 +334,8 @@ const toCsv=()=>"Group,Item\n"+groups.flatMap(g=>g.items.map(i=>q(g.name)+","+q(
 
 // Create a minimal Word-compatible DOCX archive.
 async function toDocx(){const x=s=>esc(s).replace(/'/g,"&apos;");
- const p=(t,b)=>`<w:p><w:r>${b?"<w:rPr><w:b/><w:color w:val=\"6D1030\"/></w:rPr>":""}<w:t xml:space="preserve">${x(t)}</w:t></w:r></w:p>`;
- const body=p("Grouped list",1)+groups.map(g=>p(g.name+" ("+g.items.length+")",1)+g.items.map(i=>p("• "+i)).join("")).join("");
+ const p=(t,b,h)=>`<w:p><w:r>${b||h?"<w:rPr>"+(b?"<w:b/><w:color w:val=\"6D1030\"/>":"")+(h?"<w:color w:val=\"FFFFFF\"/><w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"D6208F\"/>":"")+"</w:rPr>":""}<w:t xml:space="preserve">${x(t)}</w:t></w:r></w:p>`;
+ const body=p("Grouped list",1)+groups.map(g=>p(g.name+" ("+g.items.length+")",1)+g.items.map((i,k)=>p("• "+i,0,g.leader==k)).join("")).join("");
  const z=new JSZip();
  z.file("[Content_Types].xml",'<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
  z.file("_rels/.rels",'<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>');
@@ -221,7 +345,7 @@ async function toDocx(){const x=s=>esc(s).replace(/'/g,"&apos;");
 // Create a PDF document from the generated groups.
 function toPdf(){const d=new jspdf.jsPDF(),W=210;let y=20;d.setFillColor(109,16,48);d.rect(0,0,W,12,"F");
  groups.forEach(g=>{if(y>260){d.addPage();y=20}d.setFont(undefined,"bold");d.setTextColor(109,16,48);d.text(g.name+" ("+g.items.length+")",15,y);y+=7;d.setFont(undefined,"normal");d.setTextColor(30,10,20);
-  g.items.forEach(i=>{if(y>280){d.addPage();y=20}d.text("- "+i,20,y);y+=6});y+=5});return d.output("blob")}
+  g.items.forEach((i,k)=>{if(y>280){d.addPage();y=20}const L=g.leader==k;if(L){d.setFillColor(214,32,143);d.rect(18,y-4.8,175,6.2,"F");d.setTextColor(255,255,255)}d.text("- "+i,20,y);if(L)d.setTextColor(30,10,20);y+=6});y+=5});return d.output("blob")}
 
 // Create a PNG image using a 3-column canvas layout.
 function toPng(){const cols=3,cw=300,gap=16,cv=document.createElement("canvas"),h=Array(cols).fill(20),pos=[];
@@ -229,7 +353,7 @@ function toPng(){const cols=3,cw=300,gap=16,cv=document.createElement("canvas"),
  cv.width=cols*cw+(cols+1)*gap;cv.height=Math.max(...h)+10;const c=cv.getContext("2d");c.fillStyle="#fff";c.fillRect(0,0,cv.width,cv.height);
  groups.forEach((g,i)=>{const[k,y,ch]=pos[i],x=gap+k*(cw+gap);c.fillStyle="#fbeef4";c.fillRect(x,y,cw,ch);c.fillStyle="#6d1030";c.fillRect(x,y,cw,34);
   c.fillStyle="#fff";c.font="bold 16px sans-serif";c.fillText(g.name+" ("+g.items.length+")",x+10,y+22);c.fillStyle="#2b0a16";c.font="15px sans-serif";
-  g.items.forEach((t,j)=>c.fillText("• "+t.slice(0,34),x+12,y+56+j*22))});
+  g.items.forEach((t,j)=>{if(g.leader==j){c.fillStyle="#d6208f";c.fillRect(x+6,y+56+j*22-16,cw-12,21);c.fillStyle="#fff"}else c.fillStyle="#2b0a16";c.fillText("• "+t.slice(0,34),x+12,y+56+j*22)})});
  return new Promise(r=>cv.toBlob(r,"image/png"))}
 
 // Wire each export button to the matching file generator.
